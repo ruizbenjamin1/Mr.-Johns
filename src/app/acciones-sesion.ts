@@ -59,8 +59,20 @@ export async function iniciarSesion(
   redirect(rutaInicioPorRol(fila.rol));
 }
 
-// Logout: invalida el token en Supabase y borra la cookie.
+// Logout: invalida el token en Supabase, borra la cookie y vuelve al login.
 export async function cerrarSesion() {
+  await invalidarSesion();
+  redirect("/");
+}
+
+// Igual que cerrarSesion pero sin redirigir: el botón Salir después recarga
+// la página entera, para que no quede en memoria nada de la sesión anterior
+// (Next conserva las pantallas visitadas y el botón quedaba trabado).
+export async function cerrarSesionSinRedirigir() {
+  await invalidarSesion();
+}
+
+async function invalidarSesion() {
   const sesion = await obtenerSesion();
   if (sesion) {
     try {
@@ -72,5 +84,4 @@ export async function cerrarSesion() {
     }
   }
   await borrarSesion();
-  redirect("/");
 }

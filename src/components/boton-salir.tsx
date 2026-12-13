@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { Loader2, LogOut } from "lucide-react";
 import { toast } from "sonner";
-import { cerrarSesion } from "@/app/acciones-sesion";
+import { cerrarSesionSinRedirigir } from "@/app/acciones-sesion";
 import { Button } from "@/components/ui/button";
 import { guardarTodoAntesDeSalir } from "@/lib/guardado-pendiente";
 
@@ -25,7 +25,16 @@ export function BotonSalir() {
         return;
       }
     }
-    await cerrarSesion();
+    try {
+      await cerrarSesionSinRedirigir();
+    } catch {
+      setSaliendo(false);
+      toast.error("No se pudo cerrar la sesión. Revisá la conexión y probá de nuevo.");
+      return;
+    }
+    // Recarga completa: borra de memoria las pantallas de esta sesión
+    // (si no, al volver a entrar el botón quedaba trabado en "saliendo").
+    window.location.replace("/");
   }
 
   return (
