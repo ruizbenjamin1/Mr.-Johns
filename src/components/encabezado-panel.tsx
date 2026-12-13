@@ -1,8 +1,6 @@
-import { LogOut } from "lucide-react";
 import Image from "next/image";
-import { cerrarSesion } from "@/app/acciones-sesion";
+import { BotonSalir } from "@/components/boton-salir";
 import { BotonTema } from "@/components/boton-tema";
-import { Button } from "@/components/ui/button";
 import { obtenerSesion } from "@/lib/sesion";
 
 // Barra superior común a todos los paneles: logo, quién está logueado,
@@ -19,15 +17,9 @@ export async function EncabezadoPanel({ titulo, detalle }: { titulo: string; det
           <p className="text-muted-foreground truncate text-xs">{detalle ?? sesion?.nombre}</p>
         </div>
         <BotonTema />
-        <form action={cerrarSesion}>
-          <Button type="submit" variant="outline" size="sm">
-            <LogOut />
-            <span className="hidden sm:inline">Salir</span>
-          </Button>
-        </form>
+        {/* Botón de cliente: antes de salir guarda lo pendiente (conteo de stock). */}
+        <BotonSalir />
       </div>
     </header>
   );
 }
-
-

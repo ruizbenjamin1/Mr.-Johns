@@ -14,6 +14,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { sanearDecimal } from "@/lib/numeros";
 import { CargaIA } from "./carga-ia";
 import { anotarCambio, borrarRespaldo, combinarConRespaldo, leerRespaldo } from "@/lib/respaldo-stock";
+import { registrarGuardado } from "@/lib/guardado-pendiente";
 import { BARRAS_STOCK, PRODUCTOS_STOCK } from "@/lib/stock";
 import { ZONA_HORARIA } from "@/lib/turno";
 import type { ValoresStock } from "@/lib/tipos";
@@ -53,8 +54,11 @@ type DatosConteo = {
   timestampInicial: string | null;
 };
 
-const DEMORA_GUARDADO_MS = 600; // espera tras la última tecla antes de mandar al servidor
+// Cada número se manda al servidor apenas se escribe. Si ya hay un guardado en
+// viaje, lo nuevo se manda en cuanto ese termina (nunca hay más de uno a la vez).
+const DEMORA_GUARDADO_MS = 0;
 const REINTENTO_MS = 5000; // si falló el guardado, cada cuánto se reintenta
+const INTENTOS_AL_SALIR = 3; // antes de cerrar sesión o cambiar de barra
 
 export function ConteoStock({ iaDisponible = false }: { iaDisponible?: boolean }) {
   const [barra, setBarra] = useState("");
@@ -75,8 +79,11 @@ export function ConteoStock({ iaDisponible = false }: { iaDisponible?: boolean }
   // Cada cambio suma 1 a "version"; "versionGuardada" es la última que el servidor confirmó.
   const version = useRef(0);
   const versionGuardada = useRef(0);
-  const guardando = useRef(false);
+  // Guardado que está viajando al servidor (como mucho uno a la vez).
+  const enCurso = useRef<Promise<boolean> | null>(null);
   const temporizador = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // Cuando se sale del panel (cerrar sesión), no se programan más reintentos.
+  const desmontado = useRef(false);
 
   function actualizarDatos(cambios: Partial<DatosConteo>) {
     datos.current = { ...datos.current, ...cambios };
@@ -84,22 +91,48 @@ export function ConteoStock({ iaDisponible = false }: { iaDisponible?: boolean }
 
   const hayPendientes = () => version.current !== versionGuardada.current;
 
+  function programar(ms: number) {
+    if (temporizador.current) clearTimeout(temporizador.current);
+    temporizador.current = null;
+    if (desmontado.current) return;
+    temporizador.current = setTimeout(() => void guardarAhora(), ms);
+  }
+
   // Manda el conteo al servidor. Si falla (sin internet, sesión vencida), los
   // cambios siguen en el respaldo del celular y se reintenta solo.
   const guardarAhora = useCallback(async (): Promise<boolean> => {
     if (temporizador.current) clearTimeout(temporizador.current);
-    const d = datos.current;
-    if (!d.barra || !hayPendientes()) return true;
-    if (guardando.current) {
-      // Hay un guardado en curso: se vuelve a intentar apenas termine.
-      temporizador.current = setTimeout(() => void guardarAhora(), DEMORA_GUARDADO_MS);
-      return false;
+    temporizador.current = null;
+    if (!datos.current.barra || !hayPendientes()) return true;
+    // Hay un guardado en viaje: cuando termine, él mismo manda lo que falte.
+    if (enCurso.current) return false;
+    const promesa = mandar();
+    enCurso.current = promesa;
+    try {
+      return await promesa;
+    } finally {
+      enCurso.current = null;
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- mandar solo usa refs y setters
+  }, []);
+
+  // Guarda y espera a que el servidor confirme TODO (incluido lo que se esté
+  // mandando). Se usa antes de cerrar sesión y al cambiar de barra.
+  const guardarYEsperar = useCallback(async (): Promise<boolean> => {
+    for (let i = 0; i < INTENTOS_AL_SALIR && hayPendientes(); i++) {
+      if (enCurso.current) await enCurso.current;
+      if (!hayPendientes()) break;
+      await guardarAhora();
+    }
+    if (enCurso.current) await enCurso.current;
+    return !hayPendientes() || !datos.current.barra;
+  }, [guardarAhora]);
+
+  async function mandar(): Promise<boolean> {
+    const d = datos.current;
     const versionEnviada = version.current;
-    guardando.current = true;
     setEstadoGuardado("guardando");
     const r = await guardarProgresoStock(d.barra, d.responsable, d.valores, d.inicialEnviado, d.timestampInicial);
-    guardando.current = false;
 
     if (!r.ok && r.error.includes(MENSAJE_VENCIDO)) {
       if (datos.current.barra === d.barra) reiniciarPorVencimiento(d.barra);
@@ -121,16 +154,15 @@ export function ConteoStock({ iaDisponible = false }: { iaDisponible?: boolean }
       } else {
         // Escribieron mientras se guardaba: falta mandar lo último.
         setEstadoGuardado("pendiente");
-        temporizador.current = setTimeout(() => void guardarAhora(), DEMORA_GUARDADO_MS);
+        programar(DEMORA_GUARDADO_MS);
       }
       return true;
     }
     setEstadoGuardado("error");
     setErrorGuardado(r.error);
-    temporizador.current = setTimeout(() => void guardarAhora(), REINTENTO_MS);
+    programar(REINTENTO_MS);
     return false;
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- reiniciarPorVencimiento solo usa refs y setters
-  }, []);
+  }
 
   // El conteo pasó más de 1 día sin mandarse: el servidor ya lo borró, acá
   // también se borra (pantalla y respaldo del celular) y se arranca de cero.
@@ -151,8 +183,8 @@ export function ConteoStock({ iaDisponible = false }: { iaDisponible?: boolean }
   function programarGuardado() {
     version.current += 1;
     setEstadoGuardado((e) => (e === "error" ? e : "pendiente"));
-    if (temporizador.current) clearTimeout(temporizador.current);
-    temporizador.current = setTimeout(() => void guardarAhora(), DEMORA_GUARDADO_MS);
+    // Si hay uno en viaje, no hace falta programar: al terminar manda lo nuevo.
+    if (!enCurso.current) programar(DEMORA_GUARDADO_MS);
   }
 
   // Trae el progreso compartido de la barra y le suma lo que haya quedado
@@ -227,6 +259,20 @@ export function ConteoStock({ iaDisponible = false }: { iaDisponible?: boolean }
     }
   }, [cargarBarra]);
 
+  // El botón "Salir" espera a que este conteo quede guardado antes de cerrar
+  // la sesión (si no, el último número se perdía al salir).
+  useEffect(() => registrarGuardado(guardarYEsperar), [guardarYEsperar]);
+
+  // Al desmontar (ya se cerró la sesión): no quedan reintentos andando sin sesión.
+  useEffect(() => {
+    desmontado.current = false;
+    return () => {
+      desmontado.current = true;
+      if (temporizador.current) clearTimeout(temporizador.current);
+      temporizador.current = null;
+    };
+  }, []);
+
   // Si la app pasa a segundo plano o se cierra con cambios sin guardar, se
   // mandan con sendBeacon, que el navegador completa aunque la página se cierre.
   // (El respaldo del celular igual queda, por si tampoco llegara.)
@@ -266,7 +312,7 @@ export function ConteoStock({ iaDisponible = false }: { iaDisponible?: boolean }
   async function cambiarBarra(nueva: string) {
     // Antes de cambiar, se manda lo pendiente de la barra actual.
     // Si no se puede, queda en el respaldo del celular de esa barra.
-    if (hayPendientes()) await guardarAhora();
+    if (hayPendientes()) await guardarYEsperar();
     setBarra(nueva);
     recordarBarra(nueva);
     void cargarBarra(nueva);
